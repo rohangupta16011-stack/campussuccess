@@ -152,7 +152,7 @@ export default function Hero() {
         <ul className="mx-auto mt-9 flex max-w-2xl flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-white/80">
           <li className="flex items-center gap-2">
             <BadgeCheck size={16} className="text-mustard-400" />
-            IIM-Kozhikode led
+            Founder-led HR expertise
           </li>
           <li className="flex items-center gap-2">
             <BadgeCheck size={16} className="text-mustard-400" />
