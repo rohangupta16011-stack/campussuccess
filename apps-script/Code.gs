@@ -6,7 +6,10 @@
  *             "Events" tab, and updates a lead's pipeline status from /admin (token required).
  *   - doGet:  with ?token=<ADMIN_TOKEN>, returns leads (view=leads) or funnel sessions
  *             (view=funnel&days=30) as JSON for /admin. Without a token it only says it's live.
- *   - setup:  one-time setup (token, new columns, Events tab, Dashboard tab). Safe to re-run.
+ *   - doPost also saves job applications (type=application) to an "Applications" tab and the
+ *             résumé to a private Google Drive folder.
+ *   - setup:  one-time setup (token, new columns, Events/Applications tabs, résumé folder,
+ *             Dashboard tab). Safe to re-run.
  *
  * Setup steps: apps-script/README.md.
  */
@@ -14,6 +17,19 @@
 var LEADS_SHEET_NAME = "Leads";        // used if a tab with this name exists, else the first tab
 var EVENTS_SHEET_NAME = "Events";
 var DASHBOARD_SHEET_NAME = "Dashboard";
+var APPLICATIONS_SHEET_NAME = "Applications";
+var RESUME_FOLDER_NAME = "Campus Success - Applicant Resumes";
+var MAX_RESUME_BYTES = 5 * 1024 * 1024;
+var RESUME_TYPES = {
+  "application/pdf": "pdf",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx"
+};
+
+var APPLICATION_HEADERS = ["Timestamp", "Name", "Email", "Phone", "City", "Current status", "Experience (years)",
+  "Current company", "Current role", "Highest qualification", "Position / roles interested in", "Functional area",
+  "Preferred locations", "Notice period", "Current CTC (LPA)", "Expected CTC (LPA)", "LinkedIn", "Resume",
+  "About / message", "Status", "Notes", "Source", "Session ID", "Application ID"];
 var TZ = "Asia/Kolkata";
 
 // Leads tab columns (1-based). A–H are the original form columns.
@@ -34,7 +50,8 @@ var EVENT_BITS = {
   lead_submit: 16,    // submitted the form
   whatsapp_click: 32,
   email_click: 64,
-  phone_click: 128
+  phone_click: 128,
+  application_submit: 256 // submitted the job application form
 };
 
 // ---------------------------------------------------------------------------
@@ -81,6 +98,7 @@ function doPost(e) {
     var data = JSON.parse(e.postData.contents);
     if (data.type === "event") return json_(logEvent_(data));
     if (data.type === "update_lead") return json_(updateLead_(data));
+    if (data.type === "application") return json_(saveApplication_(data));
     return json_(saveLead_(data));
   } catch (err) {
     return json_({ success: false, error: String(err) });
@@ -105,6 +123,81 @@ function saveLead_(data) {
     str_(data.source, 100)
   ];
   withLock_(function () { getLeadsSheet_().appendRow(row); });
+  return { success: true };
+}
+
+// ---------------------------------------------------------------------------
+// Job applications (website /apply page)
+// ---------------------------------------------------------------------------
+function getApplicationsSheet_() {
+  var sh = ss_().getSheetByName(APPLICATIONS_SHEET_NAME);
+  if (!sh) {
+    sh = ss_().insertSheet(APPLICATIONS_SHEET_NAME, 1);
+    sh.getRange(1, 1, 1, APPLICATION_HEADERS.length).setValues([APPLICATION_HEADERS]).setFontWeight("bold");
+    sh.setFrozenRows(1);
+    var rule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(["New", "Shortlisted", "Shared with client", "Interviewing", "Placed", "Not a fit"], true)
+      .setAllowInvalid(true).build();
+    sh.getRange(2, APPLICATION_HEADERS.indexOf("Status") + 1, sh.getMaxRows() - 1, 1).setDataValidation(rule);
+  }
+  return sh;
+}
+
+function getResumeFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty("RESUME_FOLDER_ID");
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* recreate below */ }
+  }
+  var folder = DriveApp.createFolder(RESUME_FOLDER_NAME);
+  props.setProperty("RESUME_FOLDER_ID", folder.getId());
+  return folder;
+}
+
+function saveResume_(resume, applicantName) {
+  if (!resume || !resume.data) return "";
+  var ext = RESUME_TYPES[resume.mimeType];
+  if (!ext) throw new Error("Resume must be a PDF or Word file");
+  var bytes = Utilities.base64Decode(resume.data);
+  if (bytes.length > MAX_RESUME_BYTES) throw new Error("Resume is larger than 5 MB");
+  var stamp = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd HHmm");
+  var safeName = str_(applicantName, 60).replace(/[^A-Za-z0-9 ._-]/g, "").trim() || "Applicant";
+  var blob = Utilities.newBlob(bytes, resume.mimeType, stamp + " - " + safeName + "." + ext);
+  return getResumeFolder_().createFile(blob).getUrl(); // stays private to the Drive owner
+}
+
+function saveApplication_(data) {
+  if (!str_(data.name, 200) || !str_(data.email, 200) || !str_(data.phone, 50)) {
+    return { success: false, error: "Name, email and phone are required" };
+  }
+  var resumeUrl = saveResume_(data.resume, data.name);
+  var row = [
+    new Date(),
+    str_(data.name, 200),
+    str_(data.email, 200),
+    str_(data.phone, 50),
+    str_(data.city, 100),
+    str_(data.currentStatus, 60),
+    str_(data.experience, 20),
+    str_(data.currentCompany, 200),
+    str_(data.currentRole, 200),
+    str_(data.qualification, 200),
+    str_(data.positions, 300),
+    str_(data.functionalArea, 100),
+    str_(data.preferredLocations, 200),
+    str_(data.noticePeriod, 60),
+    str_(data.currentCtc, 30),
+    str_(data.expectedCtc, 30),
+    str_(data.linkedin, 300),
+    resumeUrl,
+    str_(data.message, 5000),
+    "New",
+    "",
+    str_(data.source, 100),
+    str_(data.sessionId, 64),
+    Utilities.getUuid()
+  ];
+  withLock_(function () { getApplicationsSheet_().appendRow(row); });
   return { success: true };
 }
 
@@ -231,6 +324,8 @@ function setup() {
   setupAdminToken();
   migrateLeadsSheet_();
   getEventsSheet_();
+  getApplicationsSheet_();
+  getResumeFolder_(); // also asks for Google Drive permission (résumé uploads)
   setupDashboard();
 }
 
@@ -276,6 +371,78 @@ function migrateLeadsSheet_() {
   // Dropdown for Status so it can also be edited directly in the Sheet.
   var rule = SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).setAllowInvalid(false).build();
   sh.getRange(2, COL.status, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(rule);
+}
+
+// ---------------------------------------------------------------------------
+// Google Form version of the job application (run once from the editor)
+// ---------------------------------------------------------------------------
+/**
+ * Creates a Google Form with the same questions as campussuccess.in/apply. Responses go to a new
+ * tab in this spreadsheet. Logs the share link and the edit link. Running it again makes a new form.
+ * Note: Apps Script can't add a "File upload" question; add one by hand in the form editor if wanted
+ * (respondents then need to sign in to Google).
+ */
+function createApplicationGoogleForm() {
+  var form = FormApp.create("Campus Success - Job Application");
+  form.setTitle("Campus Success - Apply for Open Positions")
+    .setDescription("Looking for your next role? Share your profile with Campus Success and we'll reach out when an " +
+      "opening matches your experience. We hire across IT, Sales, HR, Operations, BPO and more, from freshers to leadership.")
+    .setCollectEmail(false)
+    .setAllowResponseEdits(false)
+    .setLimitOneResponsePerUser(false)
+    .setConfirmationMessage("Thank you, your application is in! If your profile matches a current opening, " +
+      "our team will contact you on the phone number or email you shared.");
+
+  var phoneCheck = FormApp.createTextValidation().setHelpText("Please enter a valid phone number (at least 10 digits)")
+    .requireTextMatchesPattern("[0-9+() -]{10,}").build();
+  var emailCheck = FormApp.createTextValidation().setHelpText("Please enter a valid email address")
+    .requireTextIsEmail().build();
+  var urlCheck = FormApp.createTextValidation().setHelpText("Please paste a full link starting with https://")
+    .requireTextIsUrl().build();
+
+  form.addSectionHeaderItem().setTitle("Your details");
+  form.addTextItem().setTitle("Full name").setRequired(true);
+  form.addTextItem().setTitle("Email").setRequired(true).setValidation(emailCheck);
+  form.addTextItem().setTitle("Phone / WhatsApp").setRequired(true).setValidation(phoneCheck);
+  form.addTextItem().setTitle("Current city").setRequired(true);
+
+  form.addSectionHeaderItem().setTitle("Education & experience");
+  form.addMultipleChoiceItem().setTitle("Current status").setRequired(true)
+    .setChoiceValues(["Student", "Fresher (graduated, not yet working)", "Working professional", "Currently not working"]);
+  form.addTextItem().setTitle("Highest qualification").setHelpText("e.g. B.Tech (CSE), MBA (HR)").setRequired(true);
+  form.addListItem().setTitle("Total work experience")
+    .setChoiceValues(["Fresher", "Less than 1 year", "1-3 years", "3-5 years", "5-8 years", "8-12 years", "12+ years"]);
+  form.addTextItem().setTitle("Current / last company").setHelpText("Leave blank if you're a fresher");
+  form.addTextItem().setTitle("Current / last job title").setHelpText("Leave blank if you're a fresher");
+  form.addListItem().setTitle("Notice period").setChoiceValues(["Immediate", "15 days", "30 days", "60 days", "90 days"]);
+  form.addTextItem().setTitle("Current CTC (Rs lakhs per year)").setHelpText("e.g. 4.5 - leave blank if not working");
+  form.addTextItem().setTitle("Expected CTC (Rs lakhs per year)").setHelpText("e.g. 6");
+
+  form.addSectionHeaderItem().setTitle("What you're looking for");
+  form.addTextItem().setTitle("Position / roles you're interested in")
+    .setHelpText("e.g. Sales Executive, HR Recruiter, Java Developer").setRequired(true);
+  form.addListItem().setTitle("Functional area").setRequired(true).setChoiceValues(["IT / Software",
+    "Sales & Business Development", "Marketing", "Human Resources", "Finance & Accounts", "Operations",
+    "Customer Support / BPO", "Engineering / Manufacturing", "Design / Creative", "Other"]);
+  form.addTextItem().setTitle("Preferred job locations").setHelpText("e.g. Noida, Delhi NCR, Remote");
+  form.addTextItem().setTitle("LinkedIn profile").setValidation(urlCheck);
+
+  form.addSectionHeaderItem().setTitle("Resume");
+  form.addTextItem().setTitle("Resume link").setRequired(true).setValidation(urlCheck)
+    .setHelpText("Upload your resume to Google Drive (or similar), set sharing to 'Anyone with the link', and paste " +
+      "the link here. You can also email it to anikita@campussuccess.in.");
+  form.addParagraphTextItem().setTitle("Anything else we should know?")
+    .setHelpText("Key skills, certifications, the kind of role or company you're targeting");
+  form.addCheckboxItem().setTitle("Consent").setRequired(true).setChoiceValues([
+    "I agree that Campus Success may store my details, contact me about relevant openings, and share my profile " +
+    "with hiring companies for those openings."]);
+
+  form.setDestination(FormApp.DestinationType.SPREADSHEET, ss_().getId());
+  PropertiesService.getScriptProperties().setProperty("APPLICATION_FORM_ID", form.getId());
+
+  var shortUrl = form.shortenFormUrl(form.getPublishedUrl());
+  Logger.log("SHARE LINK (send this to candidates): " + shortUrl);
+  Logger.log("EDIT LINK (for you): " + form.getEditUrl());
 }
 
 // ---------------------------------------------------------------------------

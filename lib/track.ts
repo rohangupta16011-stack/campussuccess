@@ -10,7 +10,8 @@ export type FunnelEvent =
   | "lead_submit"
   | "whatsapp_click"
   | "email_click"
-  | "phone_click";
+  | "phone_click"
+  | "application_submit";
 
 type Attribution = { source: string; medium: string; campaign: string; referrer: string };
 

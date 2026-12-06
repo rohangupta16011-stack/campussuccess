@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 const RANGES = [7, 30, 90] as const;
 
 // Step bits written by the Apps Script (see apps-script/Code.gs EVENT_BITS).
-const BIT = { visit: 1, offerings: 2, contact: 4, formStart: 8, lead: 16, whatsapp: 32, email: 64, phone: 128 };
+const BIT = { visit: 1, offerings: 2, contact: 4, formStart: 8, lead: 16, whatsapp: 32, email: 64, phone: 128, application: 256 };
 
 // A session "reached" a website step if it hit that step or any later one,
 // so the funnel always narrows even when visitors jump straight to the form.
@@ -61,6 +61,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: { day
     whatsapp: sessions.filter((r) => has(r, BIT.whatsapp)).length,
     email: sessions.filter((r) => has(r, BIT.email)).length,
     phone: sessions.filter((r) => has(r, BIT.phone)).length,
+    applications: sessions.filter((r) => has(r, BIT.application)).length,
   };
 
   // By source
@@ -166,6 +167,8 @@ export default async function FunnelPage({ searchParams }: { searchParams: { day
           <span className="mx-2 text-ink-200">·</span>
           Direct contact clicks: WhatsApp <b>{directContacts.whatsapp}</b>, email <b>{directContacts.email}</b>, phone{" "}
           <b>{directContacts.phone}</b>
+          <span className="mx-2 text-ink-200">·</span>
+          Job applications (/apply): <b>{directContacts.applications}</b>
           <span className="block text-xs text-ink-400">
             People who click WhatsApp, email or phone reach you outside the form, so they don&apos;t appear as enquiries.
           </span>

@@ -5,28 +5,29 @@ const footerLinks = [
   {
     title: "Services",
     items: [
-      { label: "Corporate Recruitment", href: "#services" },
-      { label: "Employee Lifecycle", href: "#services" },
-      { label: "Institution Programs", href: "#services" },
-      { label: "Career Programs", href: "#services" },
+      { label: "Corporate Recruitment", href: "/#services" },
+      { label: "Employee Lifecycle", href: "/#services" },
+      { label: "Institution Programs", href: "/#services" },
+      { label: "Career Programs", href: "/#services" },
     ],
   },
   {
     title: "Courses",
     items: [
-      { label: "Product Management", href: "#courses" },
-      { label: "AI Product Management", href: "#courses" },
-      { label: "Generative AI", href: "#courses" },
-      { label: "HR Management", href: "#courses" },
+      { label: "Product Management", href: "/#courses" },
+      { label: "AI Product Management", href: "/#courses" },
+      { label: "Generative AI", href: "/#courses" },
+      { label: "HR Management", href: "/#courses" },
     ],
   },
   {
     title: "Company",
     items: [
-      { label: "About", href: "#founder" },
-      { label: "Why Us", href: "#why-us" },
-      { label: "Industries", href: "#industries" },
-      { label: "Contact", href: "#contact" },
+      { label: "About", href: "/#founder" },
+      { label: "Why Us", href: "/#why-us" },
+      { label: "Industries", href: "/#industries" },
+      { label: "Apply for Jobs", href: "/apply" },
+      { label: "Contact", href: "/#contact" },
     ],
   },
 ];
@@ -112,7 +113,7 @@ export default function Footer() {
           <p>© {new Date().getFullYear()} Campus Success. All rights reserved.</p>
           <p>
             Talent. Learning. Career transformation. ·{" "}
-            <a href="#top" className="hover:text-white">
+            <a href="/#top" className="hover:text-white">
               Back to top ↑
             </a>
           </p>

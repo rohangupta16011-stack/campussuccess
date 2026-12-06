@@ -5,11 +5,12 @@ import Image from "next/image";
 import { Menu, X } from "lucide-react";
 
 const links = [
-  { href: "#services", label: "Services" },
-  { href: "#courses", label: "Courses" },
-  { href: "#why-us", label: "Why Us" },
-  { href: "#founder", label: "About" },
-  { href: "#industries", label: "Industries" },
+  { href: "/#services", label: "Services" },
+  { href: "/#courses", label: "Courses" },
+  { href: "/#why-us", label: "Why Us" },
+  { href: "/#founder", label: "About" },
+  { href: "/#industries", label: "Industries" },
+  { href: "/apply", label: "Jobs" },
 ];
 
 export default function Navbar() {
@@ -32,7 +33,7 @@ export default function Navbar() {
       }`}
     >
       <div className="container max-w-6xl flex h-20 items-center justify-between sm:h-24">
-        <a href="#top" className="flex items-center gap-3.5" aria-label="Campus Success — home">
+        <a href="/#top" className="flex items-center gap-3.5" aria-label="Campus Success — home">
           <span className="relative inline-flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl bg-mustard-500 ring-1 ring-mustard-600/30 shadow-sm sm:h-16 sm:w-16">
             <Image
               src="/logo.png"
@@ -66,7 +67,7 @@ export default function Navbar() {
         </nav>
 
         <div className="hidden items-center gap-3 md:flex">
-          <a href="#contact" className="btn-accent">
+          <a href="/#contact" className="btn-accent">
             Get in touch
           </a>
         </div>
@@ -95,7 +96,7 @@ export default function Navbar() {
               </a>
             ))}
             <a
-              href="#contact"
+              href="/#contact"
               onClick={() => setOpen(false)}
               className="btn-accent mt-2 w-full"
             >
