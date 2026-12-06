@@ -48,10 +48,12 @@ website/
 4. **LinkedIn URLs**: `components/Founder.tsx` and `components/Footer.tsx` use `#` placeholders.
 5. **Favicon / OG image**: currently uses `/public/logo.png` — replace with a square favicon and an OG image if desired.
 
-## Leads dashboard, admin page and analytics
+## Admin dashboard (funnel + leads) and analytics
 
-- `/admin`: password-protected list of contact-form leads (`app/admin/page.tsx`, protected by `middleware.ts`).
-- A **Dashboard** tab in the Google Sheet, built by `apps-script/Code.gs`.
+- `/admin`: full funnel, from visit to converted client, with sources, devices and daily trend (`app/admin/page.tsx`).
+- `/admin/leads`: every enquiry with a status (New → Contacted → Qualified → Converted / Lost) and notes.
+- Both are password protected by `middleware.ts`. Data lives in the Google Sheet via `apps-script/Code.gs`.
+- Website funnel events come from `components/FunnelTracker.tsx` + `lib/track.ts` (Sheet tab "Events").
 - Vercel Web Analytics (`<Analytics />` in `app/layout.tsx`).
 
 Setup steps: [apps-script/README.md](apps-script/README.md).

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Analytics } from "@vercel/analytics/react";
+import FunnelTracker from "@/components/FunnelTracker";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -69,6 +70,7 @@ export default function RootLayout({
       <body>
         {children}
         <Analytics />
+        <FunnelTracker />
       </body>
     </html>
   );

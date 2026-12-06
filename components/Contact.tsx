@@ -12,6 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { GOOGLE_SHEETS_ENDPOINT } from "@/lib/sheets";
+import { getAttribution, getSessionId, track } from "@/lib/track";
 
 type Status = "idle" | "submitting" | "success" | "error";
 
@@ -59,6 +60,8 @@ export default function Contact() {
       interest: String(formData.get("interest") || ""),
       message: String(formData.get("message") || ""),
       page: typeof window !== "undefined" ? window.location.href : "",
+      sessionId: getSessionId(),
+      source: getAttribution().source,
     };
 
     try {
@@ -71,6 +74,7 @@ export default function Contact() {
       });
 
       if (res.ok) {
+        track("lead_submit");
         setStatus("success");
         handleReset(form);
       } else {

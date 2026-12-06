@@ -1,89 +1,239 @@
 /**
  * Campus Success — Google Apps Script for the contact-form Sheet.
  *
- * Replaces the script from SETUP-GOOGLE-SHEETS.md. It does three things:
- *   1. doPost        — appends each website contact-form submission (unchanged behaviour).
- *   2. doGet         — with ?token=<ADMIN_TOKEN>, returns all leads as JSON for /admin on the site.
- *                      Without a valid token it only says the endpoint is live.
- *   3. setupDashboard — builds a "Dashboard" tab with live totals, breakdowns and charts.
+ * Replaces the script from SETUP-GOOGLE-SHEETS.md. It:
+ *   - doPost: saves contact-form leads (as before), logs website funnel events to an
+ *             "Events" tab, and updates a lead's pipeline status from /admin (token required).
+ *   - doGet:  with ?token=<ADMIN_TOKEN>, returns leads (view=leads) or funnel sessions
+ *             (view=funnel&days=30) as JSON for /admin. Without a token it only says it's live.
+ *   - setup:  one-time setup (token, new columns, Events tab, Dashboard tab). Safe to re-run.
  *
- * One-time setup: see apps-script/README.md.
+ * Setup steps: apps-script/README.md.
  */
 
-var LEADS_SHEET_NAME = "Leads";       // used if a tab with this name exists
+var LEADS_SHEET_NAME = "Leads";        // used if a tab with this name exists, else the first tab
+var EVENTS_SHEET_NAME = "Events";
 var DASHBOARD_SHEET_NAME = "Dashboard";
-var HEADERS = ["Timestamp", "Name", "Email", "Phone", "Company", "Interest", "Message", "Page"];
+var TZ = "Asia/Kolkata";
 
-/** The tab that holds form submissions: "Leads" if present, otherwise the first tab. */
+// Leads tab columns (1-based). A–H are the original form columns.
+var LEAD_HEADERS = ["Timestamp", "Name", "Email", "Phone", "Company", "Interest", "Message", "Page",
+                    "Status", "Notes", "Status updated", "Lead ID", "Session ID", "Source"];
+var COL = { status: 9, notes: 10, statusUpdated: 11, id: 12, session: 13, source: 14 };
+
+var EVENT_HEADERS = ["Timestamp", "Session ID", "Event", "Path", "Source", "Medium", "Campaign", "Referrer", "Device"];
+
+var STATUSES = ["New", "Contacted", "Qualified", "Converted", "Lost"];
+
+// Funnel steps, stored as bits per session.
+var EVENT_BITS = {
+  page_view: 1,       // visited
+  view_offerings: 2,  // scrolled to Services or Courses
+  view_contact: 4,    // contact form came into view
+  form_start: 8,      // clicked into the form
+  lead_submit: 16,    // submitted the form
+  whatsapp_click: 32,
+  email_click: 64,
+  phone_click: 128
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+
 function getLeadsSheet_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  return ss.getSheetByName(LEADS_SHEET_NAME) || ss.getSheets()[0];
+  return ss_().getSheetByName(LEADS_SHEET_NAME) || ss_().getSheets()[0];
+}
+
+function getEventsSheet_() {
+  var sh = ss_().getSheetByName(EVENTS_SHEET_NAME);
+  if (!sh) {
+    sh = ss_().insertSheet(EVENTS_SHEET_NAME, ss_().getSheets().length);
+    sh.getRange(1, 1, 1, EVENT_HEADERS.length).setValues([EVENT_HEADERS]).setFontWeight("bold");
+    sh.setFrozenRows(1);
+  }
+  return sh;
 }
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function str_(v, max) { return String(v == null ? "" : v).slice(0, max || 500); }
+
+function tokenOk_(given) {
+  var expected = PropertiesService.getScriptProperties().getProperty("ADMIN_TOKEN");
+  return !!expected && !!given && given === expected;
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
 // ---------------------------------------------------------------------------
-// 1. Website form submissions
+// POST: leads, funnel events, lead status updates
 // ---------------------------------------------------------------------------
 function doPost(e) {
   try {
     var data = JSON.parse(e.postData.contents);
-    getLeadsSheet_().appendRow([
-      new Date(),
-      data.name || "",
-      data.email || "",
-      data.phone || "",
-      data.company || "",
-      data.interest || "",
-      data.message || "",
-      data.page || ""
-    ]);
-    return json_({ success: true });
+    if (data.type === "event") return json_(logEvent_(data));
+    if (data.type === "update_lead") return json_(updateLead_(data));
+    return json_(saveLead_(data));
   } catch (err) {
     return json_({ success: false, error: String(err) });
   }
 }
 
-// ---------------------------------------------------------------------------
-// 2. Leads feed for the website's /admin page
-// ---------------------------------------------------------------------------
-function doGet(e) {
-  var expected = PropertiesService.getScriptProperties().getProperty("ADMIN_TOKEN");
-  var given = e && e.parameter ? e.parameter.token : "";
-
-  if (!given) {
-    return ContentService.createTextOutput("Campus Success endpoint live");
-  }
-  if (!expected || given !== expected) {
-    return json_({ success: false, error: "unauthorized" });
-  }
-
-  var sheet = getLeadsSheet_();
-  var lastRow = sheet.getLastRow();
-  var leads = [];
-  if (lastRow >= 2) {
-    var rows = sheet.getRange(2, 1, lastRow - 1, HEADERS.length).getValues();
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      if (!r[0] && !r[1] && !r[2]) continue; // skip blank rows
-      leads.push({
-        timestamp: r[0] instanceof Date ? r[0].toISOString() : String(r[0]),
-        name: String(r[1]),
-        email: String(r[2]),
-        phone: String(r[3]),
-        company: String(r[4]),
-        interest: String(r[5]),
-        message: String(r[6]),
-        page: String(r[7])
-      });
-    }
-  }
-  return json_({ success: true, leads: leads });
+function saveLead_(data) {
+  var row = [
+    new Date(),
+    str_(data.name, 200),
+    str_(data.email, 200),
+    str_(data.phone, 50),
+    str_(data.company, 200),
+    str_(data.interest, 50),
+    str_(data.message, 5000),
+    str_(data.page, 500),
+    "New",
+    "",
+    "",
+    Utilities.getUuid(),
+    str_(data.sessionId, 64),
+    str_(data.source, 100)
+  ];
+  withLock_(function () { getLeadsSheet_().appendRow(row); });
+  return { success: true };
 }
 
-/** Run once from the editor. Creates the secret the website uses to read leads, and logs it. */
+function logEvent_(data) {
+  var name = str_(data.event, 40);
+  if (!EVENT_BITS[name]) return { success: false, error: "unknown event" };
+  var row = [
+    new Date(),
+    str_(data.sessionId, 64),
+    name,
+    str_(data.path, 200),
+    str_(data.source, 100),
+    str_(data.medium, 100),
+    str_(data.campaign, 100),
+    str_(data.referrer, 300),
+    str_(data.device, 20)
+  ];
+  withLock_(function () { getEventsSheet_().appendRow(row); });
+  return { success: true };
+}
+
+function updateLead_(data) {
+  if (!tokenOk_(data.token)) return { success: false, error: "unauthorized" };
+  var status = str_(data.status, 20);
+  if (STATUSES.indexOf(status) === -1) return { success: false, error: "invalid status" };
+  var id = str_(data.id, 64);
+  if (!id) return { success: false, error: "missing id" };
+
+  return withLock_(function () {
+    var sh = getLeadsSheet_();
+    var last = sh.getLastRow();
+    if (last < 2) return { success: false, error: "lead not found" };
+    var cell = sh.getRange(2, COL.id, last - 1, 1).createTextFinder(id).matchEntireCell(true).findNext();
+    if (!cell) return { success: false, error: "lead not found" };
+    var r = cell.getRow();
+    sh.getRange(r, COL.status).setValue(status);
+    sh.getRange(r, COL.notes).setValue(str_(data.notes, 5000));
+    sh.getRange(r, COL.statusUpdated).setValue(new Date());
+    return { success: true };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// GET: data feeds for /admin
+// ---------------------------------------------------------------------------
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (!p.token) return ContentService.createTextOutput("Campus Success endpoint live");
+  if (!tokenOk_(p.token)) return json_({ success: false, error: "unauthorized" });
+
+  if (p.view === "funnel") {
+    var days = Math.max(1, Math.min(365, parseInt(p.days, 10) || 30));
+    return json_({ success: true, sessions: funnelSessions_(days) });
+  }
+  return json_({ success: true, leads: allLeads_() });
+}
+
+function allLeads_() {
+  var sh = getLeadsSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var rows = sh.getRange(2, 1, last - 1, LEAD_HEADERS.length).getValues();
+  var out = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r[0] && !r[1] && !r[2]) continue;
+    out.push({
+      timestamp: r[0] instanceof Date ? r[0].toISOString() : String(r[0]),
+      name: String(r[1]),
+      email: String(r[2]),
+      phone: String(r[3]),
+      company: String(r[4]),
+      interest: String(r[5]),
+      message: String(r[6]),
+      page: String(r[7]),
+      status: String(r[8] || "New"),
+      notes: String(r[9]),
+      statusUpdated: r[10] instanceof Date ? r[10].toISOString() : String(r[10] || ""),
+      id: String(r[11]),
+      sessionId: String(r[12]),
+      source: String(r[13] || "")
+    });
+  }
+  return out;
+}
+
+/** One entry per website session in the window: [date (IST, yyyy-MM-dd), source, device, stepBits]. */
+function funnelSessions_(days) {
+  var sh = ss_().getSheetByName(EVENTS_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, EVENT_HEADERS.length).getValues();
+  var bySession = {};
+  var order = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var t = r[0];
+    if (!(t instanceof Date) || t < since) continue;
+    var sid = String(r[1]);
+    if (!sid) continue;
+    var s = bySession[sid];
+    if (!s) {
+      s = bySession[sid] = { t: t, src: "", dev: "", bits: 0 };
+      order.push(sid);
+    }
+    if (t < s.t) s.t = t;
+    if (!s.src && r[4]) s.src = String(r[4]);
+    if (!s.dev && r[8]) s.dev = String(r[8]);
+    s.bits |= EVENT_BITS[String(r[2])] || 0;
+  }
+  var out = [];
+  for (var j = 0; j < order.length; j++) {
+    var x = bySession[order[j]];
+    out.push([Utilities.formatDate(x.t, TZ, "yyyy-MM-dd"), x.src || "Direct", x.dev || "unknown", x.bits]);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// One-time setup (safe to re-run)
+// ---------------------------------------------------------------------------
+/** Run this once from the editor after pasting the script. */
+function setup() {
+  setupAdminToken();
+  migrateLeadsSheet_();
+  getEventsSheet_();
+  setupDashboard();
+}
+
 function setupAdminToken() {
   var props = PropertiesService.getScriptProperties();
   var token = props.getProperty("ADMIN_TOKEN");
@@ -94,24 +244,50 @@ function setupAdminToken() {
   Logger.log("ADMIN_TOKEN (paste into Vercel as LEADS_SHEET_TOKEN): " + token);
 }
 
-/** Run if the token ever leaks. Then update LEADS_SHEET_TOKEN in Vercel and redeploy the site. */
+/** Run if the token ever leaks, then update LEADS_SHEET_TOKEN in Vercel and redeploy the site. */
 function rotateAdminToken() {
   PropertiesService.getScriptProperties().deleteProperty("ADMIN_TOKEN");
   setupAdminToken();
 }
 
+/** Adds the Status / Notes / Lead ID / … columns and fills them in for existing leads. */
+function migrateLeadsSheet_() {
+  var sh = getLeadsSheet_();
+  sh.getRange(1, 1, 1, LEAD_HEADERS.length).setValues([LEAD_HEADERS]).setFontWeight("bold");
+  sh.setFrozenRows(1);
+
+  var last = sh.getLastRow();
+  if (last >= 2) {
+    var n = last - 1;
+    var statusR = sh.getRange(2, COL.status, n, 1);
+    var idR = sh.getRange(2, COL.id, n, 1);
+    var firstR = sh.getRange(2, 1, n, 1).getValues();
+    var statuses = statusR.getValues();
+    var ids = idR.getValues();
+    for (var i = 0; i < n; i++) {
+      if (!firstR[i][0]) continue;
+      if (!statuses[i][0]) statuses[i][0] = "New";
+      if (!ids[i][0]) ids[i][0] = Utilities.getUuid();
+    }
+    statusR.setValues(statuses);
+    idR.setValues(ids);
+  }
+
+  // Dropdown for Status so it can also be edited directly in the Sheet.
+  var rule = SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).setAllowInvalid(false).build();
+  sh.getRange(2, COL.status, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(rule);
+}
+
 // ---------------------------------------------------------------------------
-// 3. Dashboard tab inside the Sheet
+// Dashboard tab inside the Sheet
 // ---------------------------------------------------------------------------
-/** Run once from the editor (safe to re-run: it rebuilds the Dashboard tab). */
 function setupDashboard() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = ss_();
   var leads = getLeadsSheet_();
   var L = "'" + leads.getName().replace(/'/g, "''") + "'!";
 
   var old = ss.getSheetByName(DASHBOARD_SHEET_NAME);
   if (old) ss.deleteSheet(old);
-  // Insert at the end so the leads tab stays first (the form writes to it).
   var d = ss.insertSheet(DASHBOARD_SHEET_NAME, ss.getSheets().length);
 
   d.setHiddenGridlines(true);
@@ -120,26 +296,22 @@ function setupDashboard() {
   d.setColumnWidth(6, 30);
   d.setColumnWidths(7, 2, 130);
 
-  // Title
   d.getRange("A1").setValue("Campus Success — Leads Dashboard")
     .setFontSize(18).setFontWeight("bold").setFontColor("#0B1A2B");
-  d.getRange("A2").setValue("Updates automatically as new form submissions arrive.")
+  d.getRange("A2").setValue("Updates automatically. Full website funnel: campussuccess.in/admin")
     .setFontColor("#64748B").setFontStyle("italic");
 
-  // KPIs
   var kpis = [
     ["Total leads", "=COUNTA(" + L + "A2:A)"],
     ["Last 7 days", "=COUNTIF(" + L + "A2:A,\">=\"&(TODAY()-7))"],
     ["Last 30 days", "=COUNTIF(" + L + "A2:A,\">=\"&(TODAY()-30))"],
-    ["This month", "=COUNTIF(" + L + "A2:A,\">=\"&(EOMONTH(TODAY(),-1)+1))"]
+    ["Converted", "=COUNTIF(" + L + "I2:I,\"Converted\")"]
   ];
   d.getRange("A4:B7").setValues(kpis);
   d.getRange("A4:A7").setFontWeight("bold").setFontColor("#475569");
-  d.getRange("B4:B7").setFontSize(16).setFontWeight("bold").setFontColor("#0B1A2B")
-    .setHorizontalAlignment("left");
+  d.getRange("B4:B7").setFontSize(16).setFontWeight("bold").setFontColor("#0B1A2B").setHorizontalAlignment("left");
   d.getRange("A4:B7").setBackground("#FBF4DC");
 
-  // Leads by interest (codes mapped to readable labels)
   section_(d, "A10", "Leads by interest");
   var interestLabel =
     "IFS(" + L + "F2:F=\"corporate\",\"Corporate partnership\"," +
@@ -154,16 +326,19 @@ function setupDashboard() {
   );
   d.getRange("A11:B11").setFontWeight("bold");
 
-  // Latest 10 leads
+  section_(d, "D10", "Pipeline");
+  d.getRange("D11:E11").setValues([["Status", "Leads"]]).setFontWeight("bold");
+  var pipe = STATUSES.map(function (s) { return [s, "=COUNTIF(" + L + "I2:I,\"" + s + "\")"]; });
+  d.getRange(12, 4, pipe.length, 2).setValues(pipe);
+
   section_(d, "A19", "Latest 10 leads");
   d.getRange("A20").setFormula(
-    "=QUERY(" + L + "A2:F,\"select A, B, C, D, F where A is not null order by A desc limit 10 " +
-    "label A 'When', B 'Name', C 'Email', D 'Phone', F 'Interest'\",0)"
+    "=QUERY(" + L + "A2:I,\"select A, B, C, F, I where A is not null order by A desc limit 10 " +
+    "label A 'When', B 'Name', C 'Email', F 'Interest', I 'Status'\",0)"
   );
   d.getRange("A20:E20").setFontWeight("bold");
   d.getRange("A21:A30").setNumberFormat("dd mmm yyyy, hh:mm");
 
-  // Leads per week (week starting Monday)
   section_(d, "G4", "Leads per week");
   d.getRange("G5").setFormula(
     "=QUERY({ARRAYFORMULA(IF(" + L + "A2:A=\"\",,INT(" + L + "A2:A)-WEEKDAY(" + L + "A2:A,3)))," + L + "A2:A}," +
@@ -175,7 +350,6 @@ function setupDashboard() {
 
   SpreadsheetApp.flush();
 
-  // Charts
   d.insertChart(d.newChart()
     .setChartType(Charts.ChartType.PIE)
     .addRange(d.getRange("A11:B16"))

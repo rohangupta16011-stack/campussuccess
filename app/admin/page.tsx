@@ -1,256 +1,321 @@
-import type { Metadata } from "next";
 import Link from "next/link";
-import { GOOGLE_SHEETS_ENDPOINT, INTEREST_LABELS, Lead, interestLabel } from "@/lib/sheets";
+import { fetchFunnelSessions, fetchLeads, SessionRow } from "@/lib/admin-data";
 
-// Protected by middleware.ts (HTTP Basic Auth). Always rendered fresh.
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Leads",
-  robots: { index: false, follow: false },
-};
+const RANGES = [7, 30, 90] as const;
 
-type LoadResult = { leads: Lead[]; error?: string };
+// Step bits written by the Apps Script (see apps-script/Code.gs EVENT_BITS).
+const BIT = { visit: 1, offerings: 2, contact: 4, formStart: 8, lead: 16, whatsapp: 32, email: 64, phone: 128 };
 
-async function loadLeads(): Promise<LoadResult> {
-  const token = process.env.LEADS_SHEET_TOKEN;
-  if (!token) {
-    return { leads: [], error: "LEADS_SHEET_TOKEN is not set in the site's environment variables." };
-  }
-  const base = process.env.LEADS_SHEET_URL || GOOGLE_SHEETS_ENDPOINT;
-  try {
-    const res = await fetch(`${base}?token=${encodeURIComponent(token)}`, {
-      cache: "no-store",
-      redirect: "follow",
-    });
-    const text = await res.text();
-    let data: { success?: boolean; leads?: Lead[]; error?: string };
-    try {
-      data = JSON.parse(text);
-    } catch {
-      return {
-        leads: [],
-        error:
-          "The Google Sheet script did not return leads. Make sure the updated Apps Script is deployed as a new version of the existing deployment.",
-      };
-    }
-    if (!data.success) {
-      return {
-        leads: [],
-        error:
-          data.error === "unauthorized"
-            ? "The Google Sheet rejected the token. Check LEADS_SHEET_TOKEN matches ADMIN_TOKEN in the Apps Script."
-            : data.error || "Unknown error from the Google Sheet script.",
-      };
-    }
-    const leads = (data.leads || []).sort(
-      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-    );
-    return { leads };
-  } catch (err) {
-    return { leads: [], error: `Could not reach the Google Sheet script: ${String(err)}` };
-  }
+// A session "reached" a website step if it hit that step or any later one,
+// so the funnel always narrows even when visitors jump straight to the form.
+const WEB_STEPS = [
+  { key: "visit", label: "Visited the site", mask: 1 | 2 | 4 | 8 | 16 },
+  { key: "offerings", label: "Looked at Services / Courses", mask: 2 | 4 | 8 | 16 },
+  { key: "contact", label: "Reached the contact form", mask: 4 | 8 | 16 },
+  { key: "formStart", label: "Started filling the form", mask: 8 | 16 },
+  { key: "lead", label: "Submitted an enquiry", mask: 16 },
+];
+
+const PIPELINE_STEPS = [
+  { label: "Enquiries received", statuses: ["New", "Contacted", "Qualified", "Converted", "Lost"] },
+  { label: "Contacted", statuses: ["Contacted", "Qualified", "Converted"] },
+  { label: "Qualified", statuses: ["Qualified", "Converted"] },
+  { label: "Converted", statuses: ["Converted"] },
+];
+
+const istDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" });
+
+function pct(n: number, d: number) {
+  if (!d) return "—";
+  const v = (n / d) * 100;
+  return `${v < 10 && v > 0 ? v.toFixed(1) : Math.round(v)}%`;
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-
-function fmtDate(iso: string) {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function has(row: SessionRow, mask: number) {
+  return (row[3] & mask) !== 0;
 }
 
-function whatsappLink(phone: string) {
-  let digits = phone.replace(/\D/g, "");
-  if (digits.length === 10) digits = "91" + digits;
-  return digits.length >= 11 ? `https://wa.me/${digits}` : null;
-}
+export default async function FunnelPage({ searchParams }: { searchParams: { days?: string } }) {
+  const days = RANGES.includes(Number(searchParams.days) as (typeof RANGES)[number]) ? Number(searchParams.days) : 30;
 
-export default async function AdminPage({
-  searchParams,
-}: {
-  searchParams: { interest?: string; q?: string };
-}) {
-  const { leads, error } = await loadLeads();
-  const now = Date.now();
+  const [sessionsRes, leadsRes] = await Promise.all([fetchFunnelSessions(days), fetchLeads()]);
+  const sessions = sessionsRes.data;
+  const since = Date.now() - days * 24 * 60 * 60 * 1000;
+  const leads = leadsRes.data.filter((l) => new Date(l.timestamp).getTime() >= since);
+  const error = sessionsRes.error || leadsRes.error;
 
-  const total = leads.length;
-  const last7 = leads.filter((l) => now - new Date(l.timestamp).getTime() <= 7 * DAY).length;
-  const last30 = leads.filter((l) => now - new Date(l.timestamp).getTime() <= 30 * DAY).length;
+  // Website funnel
+  const web = WEB_STEPS.map((s) => ({ ...s, count: sessions.filter((r) => has(r, s.mask)).length }));
+  // Pipeline funnel (leads received in the window, by current status)
+  const pipeline = PIPELINE_STEPS.map((s) => ({ ...s, count: leads.filter((l) => s.statuses.includes(l.status)).length }));
+  const lost = leads.filter((l) => l.status === "Lost").length;
+  const stillNew = leads.filter((l) => l.status === "New").length;
 
-  const byInterest = new Map<string, number>();
-  for (const l of leads) byInterest.set(l.interest || "", (byInterest.get(l.interest || "") || 0) + 1);
-  const interestCodes = [
-    ...Object.keys(INTEREST_LABELS).filter((k) => byInterest.has(k)),
-    ...Array.from(byInterest.keys()).filter((k) => !(k in INTEREST_LABELS)),
-  ];
+  const visits = web[0].count;
+  const converted = pipeline[3].count;
+  const top = Math.max(visits, pipeline[0].count, 1);
 
-  const activeInterest = searchParams.interest ?? "";
-  const q = (searchParams.q ?? "").trim().toLowerCase();
-  const filtered = leads.filter((l) => {
-    if (activeInterest && l.interest !== activeInterest) return false;
-    if (!q) return true;
-    return [l.name, l.email, l.phone, l.company, l.message].some((v) => v.toLowerCase().includes(q));
-  });
-
-  const filterHref = (interest: string) => {
-    const p = new URLSearchParams();
-    if (interest) p.set("interest", interest);
-    if (q) p.set("q", q);
-    const s = p.toString();
-    return s ? `/admin?${s}` : "/admin";
+  const directContacts = {
+    whatsapp: sessions.filter((r) => has(r, BIT.whatsapp)).length,
+    email: sessions.filter((r) => has(r, BIT.email)).length,
+    phone: sessions.filter((r) => has(r, BIT.phone)).length,
   };
 
+  // By source
+  type SourceRow = { source: string; visits: number; contact: number; formStart: number; leads: number; converted: number };
+  const bySource = new Map<string, SourceRow>();
+  const row = (source: string) => {
+    let r = bySource.get(source);
+    if (!r) bySource.set(source, (r = { source, visits: 0, contact: 0, formStart: 0, leads: 0, converted: 0 }));
+    return r;
+  };
+  for (const s of sessions) {
+    const r = row(s[1] || "Direct");
+    r.visits++;
+    if (has(s, 4 | 8 | 16)) r.contact++;
+    if (has(s, 8 | 16)) r.formStart++;
+  }
+  for (const l of leads) {
+    const r = row(l.source || "Not tracked");
+    r.leads++;
+    if (l.status === "Converted") r.converted++;
+  }
+  const sources = Array.from(bySource.values()).sort((a, b) => b.visits - a.visits || b.leads - a.leads);
+
+  // By device
+  const devices = ["mobile", "desktop"].map((d) => {
+    const ds = sessions.filter((s) => s[2] === d);
+    return { device: d, visits: ds.length, leads: ds.filter((s) => has(s, 16)).length };
+  });
+
+  // Daily trend
+  const dayKeys: string[] = [];
+  for (let i = days - 1; i >= 0; i--) dayKeys.push(istDate.format(new Date(Date.now() - i * 86400000)));
+  const visitsByDay = new Map<string, number>();
+  for (const s of sessions) visitsByDay.set(s[0], (visitsByDay.get(s[0]) || 0) + 1);
+  const leadsByDay = new Map<string, number>();
+  for (const l of leads) {
+    const k = istDate.format(new Date(l.timestamp));
+    leadsByDay.set(k, (leadsByDay.get(k) || 0) + 1);
+  }
+  const maxDay = Math.max(1, ...dayKeys.map((k) => visitsByDay.get(k) || 0));
+
   return (
-    <main className="min-h-screen bg-ink-50 py-10">
-      <div className="container max-w-6xl">
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-maroon-500">
-              Campus Success · Admin
-            </p>
-            <h1 className="mt-1 font-display text-3xl font-bold text-ink-900">Leads</h1>
-          </div>
-          <p className="text-sm text-ink-400">From the website contact form · newest first</p>
-        </header>
-
-        {error && (
-          <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            {error}
-          </div>
-        )}
-
-        <section className="mt-8 grid gap-4 sm:grid-cols-3">
-          <Stat label="Total leads" value={total} />
-          <Stat label="Last 7 days" value={last7} />
-          <Stat label="Last 30 days" value={last30} />
-        </section>
-
-        <section className="mt-8 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <nav className="flex flex-wrap gap-2">
-            <Chip href={filterHref("")} active={!activeInterest} label="All" count={total} />
-            {interestCodes.map((code) => (
-              <Chip
-                key={code || "none"}
-                href={filterHref(code)}
-                active={activeInterest === code && searchParams.interest !== undefined}
-                label={interestLabel(code)}
-                count={byInterest.get(code) || 0}
-              />
-            ))}
-          </nav>
-          <form action="/admin" className="flex gap-2">
-            {activeInterest && <input type="hidden" name="interest" value={activeInterest} />}
-            <input
-              name="q"
-              defaultValue={searchParams.q ?? ""}
-              placeholder="Search name, email, message…"
-              className="w-64 rounded-xl border border-ink-100 bg-white px-4 py-2 text-sm text-ink-900 placeholder:text-ink-400 focus:border-mustard-500 focus:outline-none focus:ring-2 focus:ring-mustard-500/30"
-            />
-            <button className="rounded-xl bg-ink-900 px-4 py-2 text-sm font-semibold text-white hover:bg-ink-800">
-              Search
-            </button>
-          </form>
-        </section>
-
-        <section className="mt-6 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-card">
-          {filtered.length === 0 ? (
-            <p className="px-6 py-12 text-center text-sm text-ink-400">
-              {total === 0 ? "No leads yet." : "No leads match this filter."}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-ink-50 text-xs uppercase tracking-[0.1em] text-ink-500">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">When</th>
-                    <th className="px-4 py-3 font-semibold">Contact</th>
-                    <th className="px-4 py-3 font-semibold">Interest</th>
-                    <th className="px-4 py-3 font-semibold">Message</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-ink-100">
-                  {filtered.map((l, i) => {
-                    const wa = l.phone ? whatsappLink(l.phone) : null;
-                    return (
-                      <tr key={`${l.timestamp}-${i}`} className="align-top">
-                        <td className="whitespace-nowrap px-4 py-4 text-ink-500">{fmtDate(l.timestamp)}</td>
-                        <td className="px-4 py-4">
-                          <p className="font-semibold text-ink-900">{l.name || "—"}</p>
-                          {l.company && <p className="text-ink-500">{l.company}</p>}
-                          {l.email && (
-                            <a href={`mailto:${l.email}`} className="block text-ink-700 underline-offset-2 hover:underline">
-                              {l.email}
-                            </a>
-                          )}
-                          {l.phone && (
-                            <p className="mt-0.5 flex gap-3 text-ink-700">
-                              <a href={`tel:${l.phone}`} className="hover:underline">
-                                {l.phone}
-                              </a>
-                              {wa && (
-                                <a href={wa} target="_blank" rel="noreferrer noopener" className="font-semibold text-emerald-700 hover:underline">
-                                  WhatsApp
-                                </a>
-                              )}
-                            </p>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-4">
-                          <span className="rounded-full bg-mustard-50 px-2.5 py-1 text-xs font-semibold text-mustard-700">
-                            {interestLabel(l.interest)}
-                          </span>
-                        </td>
-                        <td className="max-w-md px-4 py-4 text-ink-700">
-                          <p className="whitespace-pre-wrap break-words">{l.message}</p>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <p className="mt-6 text-xs text-ink-400">
-          Showing {filtered.length} of {total}.{" "}
-          <Link href="/" className="underline-offset-2 hover:underline">
-            Back to site
-          </Link>
-        </p>
+    <div className="space-y-8">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="font-display text-3xl font-bold text-ink-900">Funnel</h1>
+          <p className="mt-1 text-sm text-ink-500">From first visit to converted client · last {days} days</p>
+        </div>
+        <div className="flex gap-1 rounded-xl bg-white p-1 shadow-card">
+          {RANGES.map((r) => (
+            <Link
+              key={r}
+              href={`/admin?days=${r}`}
+              className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold ${
+                r === days ? "bg-ink-900 text-white" : "text-ink-500 hover:text-ink-900"
+              }`}
+            >
+              {r} days
+            </Link>
+          ))}
+        </div>
       </div>
-    </main>
-  );
-}
 
-function Stat({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-2xl border border-ink-100 bg-white p-5 shadow-card">
-      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500">{label}</p>
-      <p className="mt-2 font-display text-3xl font-bold text-ink-900">{value}</p>
+      {error && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{error}</div>
+      )}
+
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Visits" value={visits} />
+        <Stat label="Enquiries" value={pipeline[0].count} sub={`${pct(pipeline[0].count, visits)} of visits`} />
+        <Stat label="Converted" value={converted} sub={`${pct(converted, pipeline[0].count)} of enquiries`} />
+        <Stat label="Awaiting first contact" value={stillNew} sub={stillNew ? "Status still New" : "All caught up"} highlight={stillNew > 0} />
+      </section>
+
+      <section className="rounded-2xl border border-ink-100 bg-white p-6 shadow-card">
+        <h2 className="font-display text-lg font-bold text-ink-900">Full funnel</h2>
+        <p className="mt-1 text-xs text-ink-400">
+          Bars are scaled to visits. The % is the share of the previous step that moved on.
+        </p>
+
+        <StageLabel>On the website (tracked visits)</StageLabel>
+        <div className="space-y-2">
+          {web.map((s, i) => (
+            <FunnelBar key={s.key} label={s.label} count={s.count} top={top} prev={i ? web[i - 1].count : undefined} tone="ink" />
+          ))}
+        </div>
+
+        <StageLabel>After the enquiry (status you set in Leads)</StageLabel>
+        <div className="space-y-2">
+          {pipeline.map((s, i) => (
+            <FunnelBar
+              key={s.label}
+              label={s.label}
+              count={s.count}
+              top={top}
+              prev={i ? pipeline[i - 1].count : undefined}
+              tone={i === pipeline.length - 1 ? "green" : "mustard"}
+            />
+          ))}
+        </div>
+        <p className="mt-4 text-sm text-ink-500">
+          Lost: <span className="font-semibold text-maroon-500">{lost}</span>
+          <span className="mx-2 text-ink-200">·</span>
+          Direct contact clicks: WhatsApp <b>{directContacts.whatsapp}</b>, email <b>{directContacts.email}</b>, phone{" "}
+          <b>{directContacts.phone}</b>
+          <span className="block text-xs text-ink-400">
+            People who click WhatsApp, email or phone reach you outside the form, so they don&apos;t appear as enquiries.
+          </span>
+        </p>
+      </section>
+
+      <section className="rounded-2xl border border-ink-100 bg-white p-6 shadow-card">
+        <div className="flex items-baseline justify-between">
+          <h2 className="font-display text-lg font-bold text-ink-900">Visits and enquiries per day</h2>
+          <p className="text-xs text-ink-400">
+            <span className="mr-1 inline-block h-2 w-2 rounded-sm bg-ink-200" />
+            visits
+            <span className="ml-3 mr-1 inline-block h-2 w-2 rounded-full bg-mustard-500" />
+            enquiries
+          </p>
+        </div>
+        <div className="mt-6 flex h-40 items-end gap-[2px]">
+          {dayKeys.map((k) => {
+            const v = visitsByDay.get(k) || 0;
+            const l = leadsByDay.get(k) || 0;
+            return (
+              <div key={k} className="group relative flex h-full flex-1 flex-col items-center justify-end" title={`${k}: ${v} visits, ${l} enquiries`}>
+                {l > 0 && (
+                  <span className="mb-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-mustard-500 px-1 text-[10px] font-bold text-ink-900">
+                    {l}
+                  </span>
+                )}
+                <div className="w-full rounded-t bg-ink-200 group-hover:bg-ink-400" style={{ height: `${(v / maxDay) * 100}%`, minHeight: v ? 2 : 0 }} />
+              </div>
+            );
+          })}
+        </div>
+        <div className="mt-2 flex justify-between text-[11px] text-ink-400">
+          <span>{dayKeys[0]}</span>
+          <span>{dayKeys[dayKeys.length - 1]}</span>
+        </div>
+      </section>
+
+      <div className="grid gap-8 lg:grid-cols-3">
+        <section className="overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-card lg:col-span-2">
+          <h2 className="px-6 pt-6 font-display text-lg font-bold text-ink-900">Where visitors come from</h2>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-right text-sm">
+              <thead className="bg-ink-50 text-xs uppercase tracking-[0.08em] text-ink-500">
+                <tr>
+                  <th className="px-4 py-2.5 text-left font-semibold">Source</th>
+                  <th className="px-4 py-2.5 font-semibold">Visits</th>
+                  <th className="px-4 py-2.5 font-semibold">Reached form</th>
+                  <th className="px-4 py-2.5 font-semibold">Enquiries</th>
+                  <th className="px-4 py-2.5 font-semibold">Visit → enquiry</th>
+                  <th className="px-4 py-2.5 font-semibold">Converted</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink-100">
+                {sources.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-ink-400">
+                      No data yet.
+                    </td>
+                  </tr>
+                )}
+                {sources.map((s) => (
+                  <tr key={s.source}>
+                    <td className="px-4 py-2.5 text-left font-medium text-ink-900">{s.source}</td>
+                    <td className="px-4 py-2.5 text-ink-700">{s.visits}</td>
+                    <td className="px-4 py-2.5 text-ink-700">{s.contact}</td>
+                    <td className="px-4 py-2.5 text-ink-700">{s.leads}</td>
+                    <td className="px-4 py-2.5 font-semibold text-ink-900">{pct(s.leads, s.visits)}</td>
+                    <td className="px-4 py-2.5 text-emerald-700">{s.converted}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="px-6 py-3 text-xs text-ink-400">
+            Tag links you share with <code>?utm_source=…</code> (e.g. <code>?utm_source=linkedin-post</code>) to see them as their own row.
+          </p>
+        </section>
+
+        <section className="rounded-2xl border border-ink-100 bg-white p-6 shadow-card">
+          <h2 className="font-display text-lg font-bold text-ink-900">Mobile vs desktop</h2>
+          <div className="mt-4 space-y-4">
+            {devices.map((d) => (
+              <div key={d.device}>
+                <div className="flex justify-between text-sm">
+                  <span className="font-medium capitalize text-ink-900">{d.device}</span>
+                  <span className="text-ink-500">
+                    {d.visits} visits · {d.leads} enquiries
+                  </span>
+                </div>
+                <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-ink-50">
+                  <div className="h-full rounded-full bg-ink-700" style={{ width: `${visits ? (d.visits / visits) * 100 : 0}%` }} />
+                </div>
+                <p className="mt-1 text-xs text-ink-400">Converts at {pct(d.leads, d.visits)}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <p className="text-xs text-ink-400">
+        Website steps are counted once per browser visit. Enquiries, statuses and conversions come from the Google
+        Sheet, so they include enquiries from before tracking started and from visitors who block tracking.
+      </p>
     </div>
   );
 }
 
-function Chip({ href, active, label, count }: { href: string; active: boolean; label: string; count: number }) {
+function Stat({ label, value, sub, highlight }: { label: string; value: number; sub?: string; highlight?: boolean }) {
   return (
-    <Link
-      href={href}
-      className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition ${
-        active
-          ? "border-ink-900 bg-ink-900 text-white"
-          : "border-ink-100 bg-white text-ink-700 hover:border-ink-200"
-      }`}
-    >
-      {label} <span className={active ? "text-mustard-400" : "text-ink-400"}>{count}</span>
-    </Link>
+    <div className={`rounded-2xl border bg-white p-5 shadow-card ${highlight ? "border-mustard-500" : "border-ink-100"}`}>
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500">{label}</p>
+      <p className="mt-2 font-display text-3xl font-bold text-ink-900">{value}</p>
+      {sub && <p className="mt-1 text-xs text-ink-400">{sub}</p>}
+    </div>
   );
 }
+
+function StageLabel({ children }: { children: React.ReactNode }) {
+  return <p className="mb-2 mt-6 text-xs font-semibold uppercase tracking-[0.12em] text-maroon-500">{children}</p>;
+}
+
+function FunnelBar({
+  label,
+  count,
+  top,
+  prev,
+  tone,
+}: {
+  label: string;
+  count: number;
+  top: number;
+  prev?: number;
+  tone: "ink" | "mustard" | "green";
+}) {
+  const color = tone === "ink" ? "bg-ink-700" : tone === "mustard" ? "bg-mustard-500" : "bg-emerald-600";
+  const width = Math.max((count / top) * 100, count ? 1.5 : 0);
+  return (
+    <div className="grid grid-cols-[minmax(0,13rem)_1fr_auto] items-center gap-3 text-sm">
+      <span className="truncate text-ink-700">{label}</span>
+      <div className="h-7 overflow-hidden rounded-lg bg-ink-50">
+        <div className={`flex h-full items-center rounded-lg px-2 text-xs font-bold text-white ${color}`} style={{ width: `${width}%` }}>
+          {count > 0 && width > 8 ? count : ""}
+        </div>
+      </div>
+      <span className="w-28 text-right text-xs text-ink-500">
+        <b className="text-ink-900">{count}</b>
+        {prev !== undefined && <span className="ml-1.5">({pct(count, prev)})</span>}
+      </span>
+    </div>
+  );
+}
+

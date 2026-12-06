@@ -12,7 +12,16 @@ export type Lead = {
   interest: string;
   message: string;
   page: string;
+  status: LeadStatus;
+  notes: string;
+  statusUpdated: string;
+  id: string;
+  sessionId: string;
+  source: string;
 };
+
+export const LEAD_STATUSES = ["New", "Contacted", "Qualified", "Converted", "Lost"] as const;
+export type LeadStatus = (typeof LEAD_STATUSES)[number];
 
 export const INTEREST_LABELS: Record<string, string> = {
   corporate: "Corporate partnership",
