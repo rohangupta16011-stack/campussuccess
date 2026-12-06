@@ -437,12 +437,27 @@ function createApplicationGoogleForm() {
     "I agree that Campus Success may store my details, contact me about relevant openings, and share my profile " +
     "with hiring companies for those openings."]);
 
+  makePublic_(form);
   form.setDestination(FormApp.DestinationType.SPREADSHEET, ss_().getId());
   PropertiesService.getScriptProperties().setProperty("APPLICATION_FORM_ID", form.getId());
 
   var shortUrl = form.shortenFormUrl(form.getPublishedUrl());
   Logger.log("SHARE LINK (send this to candidates): " + shortUrl);
   Logger.log("EDIT LINK (for you): " + form.getEditUrl());
+}
+
+/** Workspace forms default to "only people in campussuccess.in"; candidates must not need to sign in. */
+function makePublic_(form) {
+  try { form.setRequireLogin(false); } catch (e) { Logger.log("Could not change sign-in setting: " + e); }
+}
+
+/** Run once if the Google Form asks candidates to sign in. */
+function makeApplicationFormPublic() {
+  var id = PropertiesService.getScriptProperties().getProperty("APPLICATION_FORM_ID");
+  if (!id) throw new Error("Run createApplicationGoogleForm first");
+  var form = FormApp.openById(id);
+  makePublic_(form);
+  Logger.log("Requires sign-in now: " + form.requiresLogin() + " | " + form.shortenFormUrl(form.getPublishedUrl()));
 }
 
 // ---------------------------------------------------------------------------
