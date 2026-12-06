@@ -191,10 +191,13 @@ export default function Contact() {
                   autoComplete="email"
                 />
                 <Field
-                  label="Phone (optional)"
+                  label="Phone / WhatsApp"
                   name="phone"
                   type="tel"
+                  required
                   autoComplete="tel"
+                  pattern="[0-9+\(\)\- ]{10,}"
+                  title="Please enter a valid phone number (at least 10 digits)"
                 />
                 <div>
                   <label className="text-xs font-semibold uppercase tracking-[0.12em] text-ink-500">
@@ -297,12 +300,16 @@ function Field({
   type = "text",
   required,
   autoComplete,
+  pattern,
+  title,
 }: {
   label: string;
   name: string;
   type?: string;
   required?: boolean;
   autoComplete?: string;
+  pattern?: string;
+  title?: string;
 }) {
   return (
     <div>
@@ -314,6 +321,8 @@ function Field({
         name={name}
         required={required}
         autoComplete={autoComplete}
+        pattern={pattern}
+        title={title}
         className="mt-2 w-full rounded-xl border border-ink-100 bg-white px-4 py-3 text-sm text-ink-900 placeholder:text-ink-400 focus:border-mustard-500 focus:outline-none focus:ring-2 focus:ring-mustard-500/30"
       />
     </div>
