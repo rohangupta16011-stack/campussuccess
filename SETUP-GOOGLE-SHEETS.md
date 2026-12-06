@@ -1,5 +1,7 @@
 # Wire the contact form to Google Sheets
 
+> **Already set up?** To add the leads dashboard, `/admin` page and visitor tracking, follow [apps-script/README.md](apps-script/README.md). Its `Code.gs` replaces the script below.
+
 The contact form posts to a Google Apps Script Web App, which appends each submission as a row in a Google Sheet you own. No third-party service, no API key, no monthly fee.
 
 **Total time: ~5 minutes, one-time.**
@@ -79,11 +81,11 @@ The contact form posts to a Google Apps Script Web App, which appends each submi
 
 ## Step 4 — Paste the URL into the site
 
-1. Open [components/Contact.tsx](components/Contact.tsx).
+1. Open [lib/sheets.ts](lib/sheets.ts).
 2. Near the top, find:
 
    ```ts
-   const GOOGLE_SHEETS_ENDPOINT = "YOUR_GOOGLE_APPS_SCRIPT_URL";
+   export const GOOGLE_SHEETS_ENDPOINT = "YOUR_GOOGLE_APPS_SCRIPT_URL";
    ```
 
 3. Replace `YOUR_GOOGLE_APPS_SCRIPT_URL` with the Web app URL you copied.

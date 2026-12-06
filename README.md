@@ -48,6 +48,14 @@ website/
 4. **LinkedIn URLs**: `components/Founder.tsx` and `components/Footer.tsx` use `#` placeholders.
 5. **Favicon / OG image**: currently uses `/public/logo.png` — replace with a square favicon and an OG image if desired.
 
+## Leads dashboard, admin page and analytics
+
+- `/admin`: password-protected list of contact-form leads (`app/admin/page.tsx`, protected by `middleware.ts`).
+- A **Dashboard** tab in the Google Sheet, built by `apps-script/Code.gs`.
+- Vercel Web Analytics (`<Analytics />` in `app/layout.tsx`).
+
+Setup steps: [apps-script/README.md](apps-script/README.md).
+
 ## Deploy
 
 This is a stock Next.js app — deploy to Vercel in two clicks:

@@ -11,12 +11,9 @@ import {
   AlertCircle,
   Loader2,
 } from "lucide-react";
+import { GOOGLE_SHEETS_ENDPOINT } from "@/lib/sheets";
 
 type Status = "idle" | "submitting" | "success" | "error";
-
-// Paste the Google Apps Script Web App URL here (see SETUP-GOOGLE-SHEETS.md).
-// It will look like: https://script.google.com/macros/s/AKfyc.../exec
-const GOOGLE_SHEETS_ENDPOINT = "https://script.google.com/macros/s/AKfycbwaM8abW8kwBTCjK-1hbDHb61tYip9IF3AHKspy5l0dH1iDAO8lgIqb9yK-Wq5K9Ik7ew/exec";
 
 export default function Contact() {
   const [status, setStatus] = useState<Status>("idle");
@@ -35,7 +32,7 @@ export default function Contact() {
 
     if (
       !GOOGLE_SHEETS_ENDPOINT ||
-      GOOGLE_SHEETS_ENDPOINT.startsWith("YOUR_")
+      (GOOGLE_SHEETS_ENDPOINT as string).startsWith("YOUR_")
     ) {
       setStatus("error");
       setErrorMsg(
