@@ -57,7 +57,7 @@ Merge the `admin-dashboard` branch into `main`. Then:
 - **Track campaigns:** add `?utm_source=` to links you share, for example
   `https://www.campussuccess.in/?utm_source=linkedin-post&utm_campaign=ai-pm-batch`.
   That name then appears as its own row under "Where visitors come from".
-- Visits from `localhost`, `/admin` and automated browsers are not counted.
+- Only visits on campussuccess.in are counted (not localhost or Vercel preview links), and never `/admin` or automated browsers.
 
 ### If something goes wrong
 

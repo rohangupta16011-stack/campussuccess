@@ -21,8 +21,9 @@ const ATTR_KEY = "cs_attr";
 function canTrack(): boolean {
   if (typeof window === "undefined") return false;
   if ((navigator as Navigator & { webdriver?: boolean }).webdriver) return false;
+  // Only the live site: skips localhost and Vercel preview links.
   const host = window.location.hostname;
-  if (host === "localhost" || host === "127.0.0.1") return false;
+  if (host !== "campussuccess.in" && !host.endsWith(".campussuccess.in")) return false;
   if (window.location.pathname.startsWith("/admin")) return false;
   return true;
 }
