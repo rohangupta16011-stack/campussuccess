@@ -4,13 +4,14 @@ import FunnelTracker from "@/components/FunnelTracker";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://campussuccess.in"),
+  metadataBase: new URL("https://www.campussuccess.in"),
+  alternates: { canonical: "/" },
   title: {
     default: "Campus Success — Talent. Learning. Career Transformation.",
     template: "%s | Campus Success",
   },
   description:
-    "Campus Success bridges the gap between industry, educational institutions, and aspiring professionals through recruitment, employability training, and future-ready career programs.",
+    "Campus Success connects industry, institutions and job seekers through recruitment, employability training and career programs in India.",
   keywords: [
     "Campus Success",
     "recruitment India",
@@ -26,7 +27,7 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     locale: "en_IN",
-    url: "https://campussuccess.in",
+    url: "https://www.campussuccess.in",
     title: "Campus Success — Talent. Learning. Career Transformation.",
     description:
       "Recruitment, employability training, and future-ready career programs for organizations, institutions, and individuals.",
@@ -43,6 +44,28 @@ export const metadata: Metadata = {
   icons: {
     icon: "/logo.png",
     apple: "/logo.png",
+  },
+};
+
+const ORGANIZATION_SCHEMA = {
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  name: "Campus Success",
+  url: "https://www.campussuccess.in/",
+  logo: "https://www.campussuccess.in/logo.png",
+  description:
+    "Recruitment, employability training and career programs connecting industry, educational institutions and aspiring professionals in India.",
+  areaServed: "IN",
+  email: "anikita@campussuccess.in",
+  telephone: "+91-9877419210",
+  sameAs: ["https://www.linkedin.com/company/campus-success/"],
+  contactPoint: {
+    "@type": "ContactPoint",
+    contactType: "customer service",
+    email: "anikita@campussuccess.in",
+    telephone: "+91-9877419210",
+    areaServed: "IN",
+    availableLanguage: ["en"],
   },
 };
 
@@ -68,6 +91,10 @@ export default function RootLayout({
         />
       </head>
       <body>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(ORGANIZATION_SCHEMA) }}
+        />
         {children}
         <Analytics />
         <FunnelTracker />
