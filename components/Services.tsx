@@ -9,6 +9,7 @@ import {
 const services = [
   {
     id: "corporate",
+    page: "/services/corporate-recruitment",
     eyebrow: "For Corporates",
     title: "Corporate Partnership",
     icon: Briefcase,
@@ -28,6 +29,7 @@ const services = [
   },
   {
     id: "institutions",
+    page: "/services/institution-programs",
     eyebrow: "For Educational Institutions",
     title: "Institution Partnership Programs",
     icon: GraduationCap,
@@ -47,6 +49,7 @@ const services = [
   },
   {
     id: "individuals",
+    page: "/services/career-courses",
     eyebrow: "For Individuals",
     title: "Career & Professional Development",
     icon: UserRound,
@@ -128,7 +131,7 @@ export default function Services() {
                   </ul>
 
                   <a
-                    href="#contact"
+                    href={s.page}
                     className="mt-6 inline-flex items-center gap-1.5 text-sm font-semibold text-ink-900 hover:text-mustard-600"
                   >
                     {s.cta}{" "}

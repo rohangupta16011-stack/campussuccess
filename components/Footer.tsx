@@ -5,10 +5,10 @@ const footerLinks = [
   {
     title: "Services",
     items: [
-      { label: "Corporate Recruitment", href: "/#services" },
-      { label: "Employee Lifecycle", href: "/#services" },
-      { label: "Institution Programs", href: "/#services" },
-      { label: "Career Programs", href: "/#services" },
+      { label: "Corporate Recruitment", href: "/services/corporate-recruitment" },
+      { label: "Employee Lifecycle", href: "/services/corporate-recruitment" },
+      { label: "Institution Programs", href: "/services/institution-programs" },
+      { label: "Career Programs", href: "/services/career-courses" },
     ],
   },
   {
